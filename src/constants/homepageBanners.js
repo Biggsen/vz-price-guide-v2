@@ -4,8 +4,17 @@
  */
 export const HOMEPAGE_FEATURE_BANNERS = [
 	{
-		id: 'minecraft-26-3-wilderness-bound',
+		id: 'minecraft-26-4-deep-freeze',
 		enabled: true,
+		dismissStorageKey: 'featureAnnouncementDismissed_minecraft264',
+		title: 'Minecraft 26.4 (Deep Freeze) items added!',
+		message:
+			'36 new entries, including calcite, snow and packed ice block sets, Freezing potions and arrows, and the Flurry music disc.',
+		readMoreHref: '/updates'
+	},
+	{
+		id: 'minecraft-26-3-wilderness-bound',
+		enabled: false,
 		dismissStorageKey: 'featureAnnouncementDismissed_minecraft263',
 		title: 'Minecraft 26.3 (Wilderness Bound) items added!',
 		message:

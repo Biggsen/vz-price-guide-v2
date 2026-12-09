@@ -9,16 +9,40 @@ const WIKI_USER_AGENT = 'vz-price-guide/1.0 (wiki image scrape)'
 const REQUEST_DELAY_MS = 250
 const OUTPUT_DIR = path.join(__dirname, '..', '..', 'public', 'images', 'items')
 const INVICON_SIZE = 64
+const BROWSER_GOTO_TIMEOUT_MS = 30000
+const BROWSER_SLOT_WAIT_MS = 8000
 
 function sleep(ms) {
 	return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+const WIKI_TITLE_SMALL_WORDS = new Set([
+	'a',
+	'an',
+	'and',
+	'for',
+	'from',
+	'in',
+	'of',
+	'on',
+	'or',
+	'the',
+	'to',
+	'with'
+])
+
 function toWikiTitle(value) {
 	return String(value || '')
 		.replace(/_/g, ' ')
-		.replace(/\b\w/g, (c) => c.toUpperCase())
-		.replace(/ /g, '_')
+		.split(/\s+/)
+		.filter(Boolean)
+		.map((word, index) => {
+			if (index > 0 && WIKI_TITLE_SMALL_WORDS.has(word.toLowerCase())) {
+				return word.toLowerCase()
+			}
+			return word.charAt(0).toUpperCase() + word.slice(1)
+		})
+		.join('_')
 }
 
 function getWikiCandidates(item) {
@@ -187,30 +211,106 @@ function extractInfoboxImageUrl(pageHtml, item = {}) {
 	return pickBestScoredUrl(candidates)
 }
 
-function extractInviconImageUrl(pageHtml, item = {}) {
-	const $ = cheerio.load(pageHtml)
+function isInviconAlt(alt) {
+	return /^Invicon\b/i.test(alt) || alt.includes('Inventory sprite') || alt.includes('Invicon ')
+}
+
+function pickInviconUrlFromImages(images, item) {
 	const itemTokens = getItemTokens(item)
-
 	const candidates = []
-	$('.infobox-imagearea img.mw-file-element, .invslot img').each((_, el) => {
-		const img = $(el)
-		const alt = (img.attr('alt') || '').trim()
-		const isInviconAlt =
-			/^Invicon\b/i.test(alt) || alt.includes('Inventory sprite') || alt.includes('Invicon ')
-		if (!isInviconAlt) return
 
-		const raw = img.attr('src') || pickBestSrc(img)
-		const url = resolveImageUrl(raw)
-		if (!url) return
+	for (const image of images) {
+		const alt = String(image.alt || '').trim()
+		if (!isInviconAlt(alt)) continue
+
+		const url = resolveImageUrl(image.src)
+		if (!url) continue
 
 		let baseScore = 0
 		if (/^Invicon\b/i.test(alt)) baseScore += 5
 		if (url.includes('/Invicon_')) baseScore += 3
 
 		candidates.push({ url, ...scoreSpriteAgainstItem(itemTokens, alt, url, baseScore) })
-	})
+	}
 
 	return pickBestScoredUrl(candidates)
+}
+
+function extractInviconImageUrl(pageHtml, item = {}) {
+	const $ = cheerio.load(pageHtml)
+	const images = []
+	$('.infobox-imagearea img.mw-file-element, .invslot img').each((_, el) => {
+		const img = $(el)
+		images.push({
+			alt: img.attr('alt') || '',
+			src: img.attr('src') || pickBestSrc(img)
+		})
+	})
+	return pickInviconUrlFromImages(images, item)
+}
+
+let inviconBrowserPromise = null
+
+function getInviconBrowser() {
+	if (!inviconBrowserPromise) {
+		const puppeteer = require('puppeteer')
+		inviconBrowserPromise = puppeteer
+			.launch({ headless: true })
+			.then((browser) => {
+				browser.on('disconnected', () => {
+					inviconBrowserPromise = null
+				})
+				return browser
+			})
+			.catch((error) => {
+				inviconBrowserPromise = null
+				throw error
+			})
+	}
+	return inviconBrowserPromise
+}
+
+async function readLiveInviconImages(page) {
+	return page.evaluate(() => {
+		const nodes = document.querySelectorAll(
+			'.infobox-imagearea img.mw-file-element, .invslot img'
+		)
+		return Array.from(nodes).map((img) => ({
+			alt: img.getAttribute('alt') || '',
+			src: img.getAttribute('src') || ''
+		}))
+	})
+}
+
+// Wiki slot sprites are often inserted after load. Use this only when the raw HTML has none.
+async function fetchWikiInviconFromBrowser(item) {
+	const candidates = getWikiCandidates(item)
+	const browser = await getInviconBrowser()
+	const page = await browser.newPage()
+
+	try {
+		for (const wikiUrl of candidates) {
+			try {
+				await page.goto(wikiUrl, {
+					waitUntil: 'domcontentloaded',
+					timeout: BROWSER_GOTO_TIMEOUT_MS
+				})
+				await page
+					.waitForSelector('.invslot img, .infobox-imagearea img.mw-file-element', {
+						timeout: BROWSER_SLOT_WAIT_MS
+					})
+					.catch(() => {})
+				const imageUrl = pickInviconUrlFromImages(await readLiveInviconImages(page), item)
+				if (imageUrl) return { imageUrl, wikiUrl }
+			} catch (_) {
+				// try next candidate URL
+			}
+			await sleep(REQUEST_DELAY_MS)
+		}
+		return { imageUrl: null, wikiUrl: candidates[0] || null }
+	} finally {
+		await page.close().catch(() => {})
+	}
 }
 
 async function fetchWikiPageImageForItem(item, extractFn) {
@@ -327,7 +427,11 @@ async function fetchAndSaveWikiImage(item) {
 }
 
 async function fetchAndSaveWikiInviconImage(item) {
-	const { imageUrl, wikiUrl } = await fetchWikiInviconForItem(item)
+	let found = await fetchWikiInviconForItem(item)
+	if (!found.imageUrl) {
+		found = await fetchWikiInviconFromBrowser(item)
+	}
+	const { imageUrl, wikiUrl } = found
 	if (!imageUrl) {
 		const err = new Error('No Invicon image found on minecraft.wiki')
 		err.code = 'NOT_FOUND'

@@ -1,5 +1,23 @@
 [
 	{
+		"id": 50,
+		"title": "Minecraft 26.4 (Deep Freeze) Items Added",
+		"date": "2026-12-08",
+		"types": ["Content"],
+		"hidden": false,
+		"description": "Added 36 new items and blocks from Minecraft 26.4 (Deep Freeze) to the catalog, all with accurate pricing.",
+		"changes": [
+			"**Calcite** – pillar, slab, stairs and wall, plus polished calcite and polished calcite bricks with slab, stair and wall variants",
+			"**Snow bricks** – bricks, slab, stairs and wall",
+			"**Packed ice bricks** – bricks, slab, stairs, wall and chiseled packed ice",
+			"**Ice caves** – brittle ice, ice crystals and icicles",
+			"**Chiseled soulshale**",
+			"**Frostbite** – ice balls thrown by the new frostbite",
+			"**Freezing potions and arrows** – regular and extended versions of the Potion of Freezing, Splash Potion of Freezing, Lingering Potion of Freezing and Arrow of Freezing",
+			"**Flurry music disc**"
+		]
+	},
+	{
 		"id": 49,
 		"title": "Minecraft 26.3 (Wilderness Bound) Items Added",
 		"date": "2026-09-18",
