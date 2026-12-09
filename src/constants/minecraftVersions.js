@@ -70,7 +70,7 @@ const MINECRAFT_VERSIONS = [
 		label: 'Minecraft 26.4',
 		format: 'gamedrop',
 		patches: [],
-		public: false
+		public: true
 	}
 ]
 
