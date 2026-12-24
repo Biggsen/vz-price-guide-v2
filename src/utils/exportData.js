@@ -15,7 +15,8 @@ import {
 	buyStackPriceRaw,
 	sellStackPriceRaw,
 	getDiamondPricing,
-	getDiamondShulkerPricing
+	getDiamondShulkerPricing,
+	toItemsByMaterialId
 } from './pricing.js'
 import { versionToKey } from '../constants/minecraftVersions.js'
 
@@ -74,6 +75,7 @@ export function buildStandardPriceGuideItemPayload(item, opts) {
  * @param {Array<string>} config.priceFields - Price fields to include ['unit_buy', 'unit_sell', 'stack_buy', 'stack_sell']
  * @param {boolean} config.roundToWhole - Whether to round prices to whole numbers
  * @param {boolean} config.includeMetadata - Whether to include item metadata (name, category, stack)
+ * @param {boolean} config.excludeItemVariants - Whether item variants were excluded from this export
  * @param {number} config.priceMultiplier - Price multiplier (default: 1)
  * @param {number} config.sellMargin - Sell margin (default: 0.3)
  * @param {string} config.currencyType - Currency type: 'money' or 'diamond'
@@ -91,6 +93,7 @@ export function generateExportData(items, config) {
 		priceFields = ['unit_buy', 'unit_sell', 'stack_buy', 'stack_sell'],
 		roundToWhole = false,
 		includeMetadata = false,
+		excludeItemVariants = false,
 		priceMultiplier = 1,
 		sellMargin = 0.3,
 		currencyType = 'money',
@@ -105,7 +108,7 @@ export function generateExportData(items, config) {
 	const versionKey = versionToKey(version)
 	const costConfig = getProcessingCostConfig(config)
 	const isDiamondCurrency = currencyType === 'diamond' && diamondItem !== null
-	const catalog = pricingItems || items
+	const catalog = toItemsByMaterialId(pricingItems || items)
 	const memo = new Map()
 	const data = {}
 
@@ -120,12 +123,7 @@ export function generateExportData(items, config) {
 			memo
 		)
 		const unitProcessingCost = getUnitProcessingCost(item, versionKey, costConfig)
-		const stackProcessingCost = getStackProcessingCost(
-			item,
-			versionKey,
-			costConfig,
-			stackSize
-		)
+		const stackProcessingCost = getStackProcessingCost(item, versionKey, costConfig, stackSize)
 		const itemData = {}
 
 		if (includeMetadata) {
@@ -141,14 +139,7 @@ export function generateExportData(items, config) {
 				versionKey,
 				sellMargin,
 				diamondRoundingDirection,
-				getShopBuyPrice(
-					item,
-					versionKey,
-					priceMultiplier,
-					costConfig,
-					catalog,
-					memo
-				)
+				getShopBuyPrice(item, versionKey, priceMultiplier, costConfig, catalog, memo)
 			)
 			const shulkerPricing = getDiamondShulkerPricing(
 				item,
@@ -156,14 +147,7 @@ export function generateExportData(items, config) {
 				versionKey,
 				sellMargin,
 				diamondRoundingDirection,
-				getShopBuyStackPrice(
-					item,
-					versionKey,
-					priceMultiplier,
-					costConfig,
-					catalog,
-					memo
-				)
+				getShopBuyStackPrice(item, versionKey, priceMultiplier, costConfig, catalog, memo)
 			)
 
 			if (priceFields.includes('unit_buy')) {
@@ -236,6 +220,7 @@ export function generateExportData(items, config) {
 		crafting_cost: costConfig.craftingCost,
 		smelting_cost: costConfig.smeltingCost,
 		round_to_whole: roundToWhole,
+		exclude_item_variants: excludeItemVariants === true,
 		sort_field: sortField,
 		sort_direction: sortField === 'default' ? 'curated' : sortDirection
 	}

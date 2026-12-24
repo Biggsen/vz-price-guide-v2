@@ -17,6 +17,7 @@ import {
 } from '@/utils/donations.js'
 import { getEffectivePrice, getShopBuyPrice, getProcessingCostConfig } from '@/utils/pricing.js'
 import { generateExportData, serializeYAML, findDiamondItem } from '@/utils/exportData.js'
+import { isItemVariant } from '@/utils/itemVariants.js'
 import { trackModalInteraction } from '@/utils/analytics.js'
 
 const route = useRoute()
@@ -77,6 +78,10 @@ function filterItems(items, config) {
 		const basePrice = getEffectivePrice(item, versionKey)
 		return basePrice > 0
 	})
+
+	if (config.excludeItemVariants) {
+		filtered = filtered.filter((item) => !isItemVariant(item))
+	}
 
 	return filtered
 }
@@ -166,6 +171,7 @@ async function triggerDownload() {
 			priceFields: exportConfig.value.priceFields,
 			roundToWhole: exportConfig.value.roundToWhole,
 			includeMetadata: exportConfig.value.includeMetadata,
+			excludeItemVariants: exportConfig.value.excludeItemVariants === true,
 			priceMultiplier: exportConfig.value.priceMultiplier ?? 1,
 			sellMargin: exportConfig.value.sellMargin ?? 0.3,
 			currencyType: exportConfig.value.currencyType ?? 'money',

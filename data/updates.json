@@ -1,5 +1,13 @@
 [
 	{
+		"id": 51,
+		"title": "Exclude Item Variants from Price Export",
+		"date": "2026-12-24",
+		"types": ["Feature"],
+		"hidden": false,
+		"description": "A new **Exclude item variants** option allows you to omit items such as enchanted books, potions and tipped arrows that require additional item data (NBT or item components) not currently included in price list exports.\n\nThis improves compatibility with shop plugins. The option is available under Advanced Options and is disabled by default."
+	},
+	{
 		"id": 50,
 		"title": "Minecraft 26.4 (Deep Freeze) Items Added",
 		"date": "2026-12-09",

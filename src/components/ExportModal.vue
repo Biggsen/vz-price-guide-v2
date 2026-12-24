@@ -1,13 +1,19 @@
 <script setup>
-import { ref, computed, watch } from 'vue'
-import { ArrowDownTrayIcon, CheckCircleIcon } from '@heroicons/vue/24/outline'
+import { ref, computed, watch, nextTick } from 'vue'
+import { ArrowDownTrayIcon, ArrowPathIcon, CheckCircleIcon } from '@heroicons/vue/24/outline'
 import { UserIcon } from '@heroicons/vue/24/solid'
 import { enabledCategories, versions, baseEnabledVersions } from '../constants.js'
 import { isVersionLessOrEqual, versionToKey } from '../constants/minecraftVersions.js'
 import { useAdmin } from '../utils/admin.js'
 import { trackModalInteraction } from '../utils/analytics.js'
-import { getEffectivePrice, getShopBuyPrice, getProcessingCostConfig } from '../utils/pricing.js'
+import {
+	getEffectivePrice,
+	getShopBuyPrice,
+	getProcessingCostConfig,
+	toItemsByMaterialId
+} from '../utils/pricing.js'
 import { generateExportData, serializeYAML } from '../utils/exportData.js'
+import { isItemVariant } from '../utils/itemVariants.js'
 import { isDonationsEnabled, createDonationCheckout, saveExportIntent } from '../utils/donations.js'
 import { useRouter } from 'vue-router'
 import BaseModal from './BaseModal.vue'
@@ -114,6 +120,16 @@ const selectedVersion = ref(props.selectedVersion) // Internal version state for
 const selectedCategories = ref([])
 const selectedPriceFields = ref(['unit_buy', 'unit_sell', 'stack_buy', 'stack_sell'])
 const includeMetadata = ref(false)
+const excludeItemVariants = ref(false)
+const previewOpen = ref(false)
+const previewEntries = ref([])
+const previewTotal = ref(0)
+const isPreparingPreview = ref(false)
+const isExporting = ref(false)
+const isExportBusy = computed(
+	() => isPreparingPreview.value || isExporting.value || isProcessingPayment.value
+)
+let previewRequestId = 0
 
 // Sorting - 'default' uses curated order, others override
 const sortField = ref('default') // 'default', 'name', 'buy', 'sell'
@@ -151,6 +167,9 @@ function loadExportSettings() {
 			if (typeof settings.includeMetadata === 'boolean') {
 				includeMetadata.value = settings.includeMetadata
 			}
+			if (typeof settings.excludeItemVariants === 'boolean') {
+				excludeItemVariants.value = settings.excludeItemVariants
+			}
 		}
 	} catch (e) {
 		console.warn('Failed to load export settings:', e)
@@ -165,7 +184,8 @@ function saveExportSettings() {
 			priceFields: selectedPriceFields.value,
 			sortField: sortField.value,
 			sortDirection: sortDirection.value,
-			includeMetadata: includeMetadata.value
+			includeMetadata: includeMetadata.value,
+			excludeItemVariants: excludeItemVariants.value
 		}
 		localStorage.setItem(EXPORT_SETTINGS_KEY, JSON.stringify(settings))
 	} catch (e) {
@@ -281,85 +301,79 @@ function shouldShowItemForVersion(item, selectedVersion) {
 	return true
 }
 
-// Filter items based on selected categories and version
+// Version, category-availability, and price filtering is independent of checkbox toggles
+const exportableItems = computed(() => {
+	const versionKey = versionToKey(selectedVersion.value)
+	return props.items.filter((item) => {
+		if (!shouldShowItemForVersion(item, selectedVersion.value)) return false
+		if (!enabledCategories.includes(item.category)) return false
+		return getEffectivePrice(item, versionKey) > 0
+	})
+})
+
+// Filter items based on selected categories and variant exclusion
 const filteredItems = computed(() => {
-	let filtered = props.items
+	let filtered = exportableItems.value
 
-	// Filter by version using proper version comparison
-	filtered = filtered.filter((item) => shouldShowItemForVersion(item, selectedVersion.value))
-
-	// Filter by categories if any are selected
 	if (selectedCategories.value.length > 0) {
 		filtered = filtered.filter((item) => selectedCategories.value.includes(item.category))
 	}
 
-	// Filter out items from disabled categories
-	filtered = filtered.filter((item) => enabledCategories.includes(item.category))
-
-	// Filter out items with 0 base price
-	const versionKey = versionToKey(selectedVersion.value)
-	filtered = filtered.filter((item) => {
-		const basePrice = getEffectivePrice(item, versionKey)
-		return basePrice > 0
-	})
+	if (excludeItemVariants.value) {
+		filtered = filtered.filter((item) => !isItemVariant(item))
+	}
 
 	return filtered
 })
 
 // Sorted items - default preserves curated order, others override
-const sortedFilteredItems = computed(() => {
+function getSortedFilteredItems() {
 	// Default sort preserves curated order (category, subcategory, name from Firestore)
 	if (sortField.value === 'default') {
 		return filteredItems.value
 	}
 
-	// Apply custom sorting
-	return [...filteredItems.value].sort((a, b) => {
-		let valueA, valueB
+	const items = [...filteredItems.value]
 
-		if (sortField.value === 'name') {
-			valueA = a.name?.toLowerCase() || ''
-			valueB = b.name?.toLowerCase() || ''
-			const comparison = valueA.localeCompare(valueB)
+	if (sortField.value === 'name') {
+		return items.sort((a, b) => {
+			const comparison = (a.name?.toLowerCase() || '').localeCompare(
+				b.name?.toLowerCase() || ''
+			)
 			return sortDirection.value === 'asc' ? comparison : -comparison
+		})
+	}
+
+	if (sortField.value === 'buy') {
+		const versionKey = versionToKey(selectedVersion.value)
+		const costConfig = getProcessingCostConfig(props.economyConfig)
+		const catalog = toItemsByMaterialId(props.items)
+		const memo = new Map()
+		const prices = new Map()
+
+		for (const item of items) {
+			prices.set(
+				item.material_id,
+				getShopBuyPrice(item, versionKey, priceMultiplier.value, costConfig, catalog, memo)
+			)
 		}
 
-		if (sortField.value === 'buy') {
-			const versionKey = versionToKey(selectedVersion.value)
-			const costConfig = getProcessingCostConfig(props.economyConfig)
-			const memo = new Map()
-			valueA = getShopBuyPrice(
-				a,
-				versionKey,
-				priceMultiplier.value,
-				costConfig,
-				props.items,
-				memo
-			)
-			valueB = getShopBuyPrice(
-				b,
-				versionKey,
-				priceMultiplier.value,
-				costConfig,
-				props.items,
-				memo
-			)
-
-			const comparison = valueA - valueB
+		return items.sort((a, b) => {
+			const comparison = prices.get(a.material_id) - prices.get(b.material_id)
 			return sortDirection.value === 'asc' ? comparison : -comparison
-		}
+		})
+	}
 
-		return 0
-	})
-})
+	return items
+}
 
-// Generate export data using shared utility
-const exportData = computed(() => {
-	return generateExportData(sortedFilteredItems.value, {
+function getExportConfig() {
+	return {
 		version: selectedVersion.value,
 		priceFields: selectedPriceFields.value,
 		roundToWhole: roundToWhole.value,
 		includeMetadata: includeMetadata.value,
+		excludeItemVariants: excludeItemVariants.value,
 		priceMultiplier: priceMultiplier.value,
 		sellMargin: sellMargin.value,
 		currencyType: currencyType.value,
@@ -373,14 +387,58 @@ const exportData = computed(() => {
 		smeltingCostEnabled: props.economyConfig.smeltingCostEnabled === true,
 		craftingCost: props.economyConfig.craftingCost ?? 2,
 		smeltingCost: props.economyConfig.smeltingCost ?? 3
-	})
-})
+	}
+}
 
-// Preview data without metadata
-const previewData = computed(() => {
-	const { _export_metadata, ...items } = exportData.value
-	return items
-})
+function buildCurrentExportData() {
+	return generateExportData(getSortedFilteredItems(), getExportConfig())
+}
+
+function buildPreviewExportData() {
+	return generateExportData(getSortedFilteredItems().slice(0, 3), getExportConfig())
+}
+
+function waitForPaint() {
+	return new Promise((resolve) => {
+		requestAnimationFrame(() => {
+			requestAnimationFrame(resolve)
+		})
+	})
+}
+
+async function refreshPreview() {
+	const requestId = ++previewRequestId
+	isPreparingPreview.value = true
+	await nextTick()
+	await waitForPaint()
+
+	if (requestId !== previewRequestId || !previewOpen.value) {
+		if (requestId === previewRequestId) {
+			isPreparingPreview.value = false
+		}
+		return
+	}
+
+	try {
+		const { _export_metadata, ...items } = buildPreviewExportData()
+		previewTotal.value = filteredItems.value.length
+		previewEntries.value = Object.entries(items)
+	} finally {
+		if (requestId === previewRequestId) {
+			isPreparingPreview.value = false
+		}
+	}
+}
+
+function handlePreviewToggle(event) {
+	previewOpen.value = event.currentTarget.open
+	if (previewOpen.value) {
+		refreshPreview()
+	} else {
+		previewRequestId += 1
+		isPreparingPreview.value = false
+	}
+}
 
 // Build export config for sessionStorage (used by donation flow)
 function buildExportConfig(format) {
@@ -393,6 +451,7 @@ function buildExportConfig(format) {
 		sortDirection: sortDirection.value,
 		roundToWhole: roundToWhole.value,
 		includeMetadata: includeMetadata.value,
+		excludeItemVariants: excludeItemVariants.value,
 		itemCount: filteredItems.value.length,
 		// Economy settings for parity with direct export
 		priceMultiplier: priceMultiplier.value,
@@ -411,12 +470,10 @@ function buildExportConfig(format) {
 async function handleExport(format) {
 	if (donationAmount.value > 0) {
 		await initiateCheckout(format)
+	} else if (format === 'json') {
+		await exportJSON()
 	} else {
-		if (format === 'json') {
-			exportJSON()
-		} else {
-			exportYAML()
-		}
+		await exportYAML()
 	}
 }
 
@@ -458,7 +515,9 @@ async function initiateCheckout(format) {
 }
 
 // Export functions (direct download, no donation)
-function exportJSON() {
+async function exportJSON() {
+	if (isExportBusy.value) return
+
 	trackModalInteraction(
 		'export',
 		'export_click',
@@ -468,11 +527,22 @@ function exportJSON() {
 			donation_amount: donationAmount.value
 		})
 	)
-	const dataStr = JSON.stringify(exportData.value, null, 2)
-	downloadFile(dataStr, 'json', 'application/json')
+
+	isExporting.value = true
+	await nextTick()
+	await waitForPaint()
+
+	try {
+		const dataStr = JSON.stringify(buildCurrentExportData(), null, 2)
+		downloadFile(dataStr, 'json', 'application/json')
+	} finally {
+		isExporting.value = false
+	}
 }
 
-function exportYAML() {
+async function exportYAML() {
+	if (isExportBusy.value) return
+
 	trackModalInteraction(
 		'export',
 		'export_click',
@@ -482,8 +552,17 @@ function exportYAML() {
 			donation_amount: donationAmount.value
 		})
 	)
-	const yamlStr = serializeYAML(exportData.value)
-	downloadFile(yamlStr, 'yml', 'text/yaml')
+
+	isExporting.value = true
+	await nextTick()
+	await waitForPaint()
+
+	try {
+		const yamlStr = serializeYAML(buildCurrentExportData())
+		downloadFile(yamlStr, 'yml', 'text/yaml')
+	} finally {
+		isExporting.value = false
+	}
 }
 
 function downloadFile(content, extension, mimeType) {
@@ -623,11 +702,43 @@ watch(
 
 // Watch persistable settings and save to localStorage on change
 watch(
-	[selectedCategories, selectedPriceFields, sortField, sortDirection, includeMetadata],
+	[
+		selectedCategories,
+		selectedPriceFields,
+		sortField,
+		sortDirection,
+		includeMetadata,
+		excludeItemVariants
+	],
 	() => {
 		saveExportSettings()
 	},
 	{ deep: true }
+)
+
+watch(
+	() => [
+		filteredItems.value,
+		selectedPriceFields.value.join(','),
+		sortField.value,
+		sortDirection.value,
+		roundToWhole.value,
+		includeMetadata.value,
+		selectedVersion.value,
+		priceMultiplier.value,
+		sellMargin.value,
+		currencyType.value,
+		diamondRoundingDirection.value,
+		props.economyConfig.craftingCostEnabled,
+		props.economyConfig.smeltingCostEnabled,
+		props.economyConfig.craftingCost,
+		props.economyConfig.smeltingCost
+	],
+	() => {
+		if (previewOpen.value) {
+			refreshPreview()
+		}
+	}
 )
 </script>
 
@@ -787,31 +898,52 @@ watch(
 			<!-- Advanced Options -->
 			<div class="mb-3">
 				<BaseDetails summary="Advanced Options">
-					<label class="flex items-center space-x-2">
-						<input
-							type="checkbox"
-							v-model="includeMetadata"
-							@change="trackExportChange('includeMetadata', includeMetadata)"
-							class="checkbox-input" />
-						<span class="text-sm">Include metadata (name, category, stack size)</span>
-					</label>
+					<div class="space-y-2">
+						<label class="flex items-center space-x-2">
+							<input
+								type="checkbox"
+								v-model="includeMetadata"
+								@change="trackExportChange('includeMetadata', includeMetadata)"
+								class="checkbox-input" />
+							<span class="text-sm">
+								Include metadata (name, category, stack size)
+							</span>
+						</label>
+						<label class="flex items-start space-x-2">
+							<input
+								type="checkbox"
+								v-model="excludeItemVariants"
+								@change="
+									trackExportChange('excludeItemVariants', excludeItemVariants)
+								"
+								class="checkbox-input mt-0.5" />
+							<span class="text-sm">
+								Exclude item variants
+								<span class="block text-xs text-gray-500">
+									Items that rely on NBT or component data, such as enchanted
+									books, potions and tipped arrows.
+								</span>
+							</span>
+						</label>
+					</div>
 				</BaseDetails>
 			</div>
 
 			<!-- Preview -->
-			<div v-if="Object.keys(previewData).length > 0">
-				<BaseDetails summary="Preview">
+			<div v-if="filteredItems.length > 0">
+				<BaseDetails summary="Preview" :open="previewOpen" @toggle="handlePreviewToggle">
 					<div
-						class="bg-gray-50 rounded-md p-3 max-h-32 overflow-y-auto text-xs font-mono">
-						<pre>{{
-							JSON.stringify(
-								Object.fromEntries(Object.entries(previewData).slice(0, 3)),
-								null,
-								2
-							)
-						}}</pre>
-						<span v-if="Object.keys(previewData).length > 3" class="text-gray-500">
-							... and {{ Object.keys(previewData).length - 3 }} more items
+						v-if="previewOpen"
+						class="relative bg-gray-50 rounded-md p-3 min-h-32 max-h-32 overflow-y-auto text-xs font-mono">
+						<div
+							v-if="isPreparingPreview"
+							class="absolute inset-0 z-10 flex items-center justify-center gap-2 bg-gray-50/90 text-sm text-gray-500">
+							<ArrowPathIcon class="w-4 h-4 animate-spin" />
+							<span>Preparing preview...</span>
+						</div>
+						<pre>{{ JSON.stringify(Object.fromEntries(previewEntries), null, 2) }}</pre>
+						<span v-if="previewTotal > 3" class="text-gray-500">
+							... and {{ previewTotal - 3 }} more items
 						</span>
 					</div>
 				</BaseDetails>
@@ -855,14 +987,14 @@ watch(
 						<BaseButton
 							@click="handleCancel"
 							variant="tertiary"
-							:disabled="isProcessingPayment"
+							:disabled="isExportBusy"
 							class="hidden sm:inline-flex">
 							Cancel
 						</BaseButton>
 						<BaseButton
 							@click="handleExport('json')"
-							:disabled="Object.keys(exportData).length === 0 || isProcessingPayment"
-							:loading="isProcessingPayment"
+							:disabled="filteredItems.length === 0 || isExportBusy"
+							:loading="isProcessingPayment || isExporting"
 							variant="primary">
 							<template #left-icon>
 								<ArrowDownTrayIcon />
@@ -872,8 +1004,8 @@ watch(
 						</BaseButton>
 						<BaseButton
 							@click="handleExport('yml')"
-							:disabled="Object.keys(exportData).length === 0 || isProcessingPayment"
-							:loading="isProcessingPayment"
+							:disabled="filteredItems.length === 0 || isExportBusy"
+							:loading="isProcessingPayment || isExporting"
 							variant="primary">
 							<template #left-icon>
 								<ArrowDownTrayIcon />
