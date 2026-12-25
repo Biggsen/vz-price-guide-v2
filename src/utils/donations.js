@@ -78,7 +78,7 @@ const TTL_MS = 30 * 60 * 1000 // 30 minutes
  * @param {number} params.amount - Amount in local currency (will be converted to cents/pence)
  * @param {string} params.currency - Currency code (e.g., 'usd', 'gbp', 'eur')
  * @param {Object} params.exportConfig - Export configuration
- * @param {string} params.exportConfig.format - 'json' or 'yml'
+ * @param {string} params.exportConfig.format - 'json', 'yml', 'cmi', or 'essentialsx'
  * @param {string} params.exportConfig.version - Minecraft version
  * @param {number} params.exportConfig.itemCount - Number of items
  * @returns {Promise<{sessionId: string, url: string}>}

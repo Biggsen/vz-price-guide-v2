@@ -4,8 +4,17 @@
  */
 export const HOMEPAGE_FEATURE_BANNERS = [
 	{
-		id: 'minecraft-26-4-deep-freeze',
+		id: 'cmi-essentialsx-worth-exports',
 		enabled: true,
+		dismissStorageKey: 'featureAnnouncementDismissed_worthYmlExports',
+		icon: 'document-arrow-down',
+		title: 'CMI & EssentialsX exports now available!',
+		message: 'Export Price Guide sell prices directly to plugin-compatible Worth.yml files.',
+		readMoreHref: '/updates'
+	},
+	{
+		id: 'minecraft-26-4-deep-freeze',
+		enabled: false,
 		dismissStorageKey: 'featureAnnouncementDismissed_minecraft264',
 		title: 'Minecraft 26.4 (Deep Freeze) items added!',
 		message:

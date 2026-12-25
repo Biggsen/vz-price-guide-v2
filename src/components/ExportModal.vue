@@ -6,13 +6,17 @@ import { enabledCategories, versions, baseEnabledVersions } from '../constants.j
 import { isVersionLessOrEqual, versionToKey } from '../constants/minecraftVersions.js'
 import { useAdmin } from '../utils/admin.js'
 import { trackModalInteraction } from '../utils/analytics.js'
+import { getEffectivePrice } from '../utils/pricing.js'
 import {
-	getEffectivePrice,
-	getShopBuyPrice,
-	getProcessingCostConfig,
-	toItemsByMaterialId
-} from '../utils/pricing.js'
-import { generateExportData, serializeYAML } from '../utils/exportData.js'
+	generateExportData,
+	serializeYAML,
+	isPluginExportFormat,
+	excludePluginExportVariants,
+	sortExportItems,
+	buildPluginExportFile,
+	generatePluginWorthEntries,
+	serializePluginWorth
+} from '../utils/exportData.js'
 import { isItemVariant } from '../utils/itemVariants.js'
 import { isDonationsEnabled, createDonationCheckout, saveExportIntent } from '../utils/donations.js'
 import { useRouter } from 'vue-router'
@@ -122,7 +126,7 @@ const selectedPriceFields = ref(['unit_buy', 'unit_sell', 'stack_buy', 'stack_se
 const includeMetadata = ref(false)
 const excludeItemVariants = ref(false)
 const previewOpen = ref(false)
-const previewEntries = ref([])
+const previewContent = ref('')
 const previewTotal = ref(0)
 const isPreparingPreview = ref(false)
 const isExporting = ref(false)
@@ -131,10 +135,14 @@ const isExportBusy = computed(
 )
 let previewRequestId = 0
 
-// Sorting - 'default' uses curated order, others override
-const sortField = ref('default') // 'default', 'name', 'buy', 'sell'
+// Sorting - JSON/YAML and Worth.yml keep separate selections
+const sortField = ref('default') // 'default', 'name', 'buy'
 const sortDirection = ref('asc') // 'asc', 'desc' (only used when sortField !== 'default')
+const worthSortField = ref('name') // 'name', 'sell'
+const worthSortDirection = ref('asc')
 const roundToWhole = ref(false) // Round to whole numbers
+const selectedExportFormat = ref('json') // 'json', 'yml', 'worth'
+const selectedPlugin = ref('cmi') // 'cmi', 'essentialsx'
 
 // Donation state
 const donationAmount = ref(0)
@@ -164,11 +172,27 @@ function loadExportSettings() {
 			if (settings.sortDirection) {
 				sortDirection.value = settings.sortDirection
 			}
+			if (settings.worthSortField === 'name' || settings.worthSortField === 'sell') {
+				worthSortField.value = settings.worthSortField
+			}
+			if (settings.worthSortDirection === 'asc' || settings.worthSortDirection === 'desc') {
+				worthSortDirection.value = settings.worthSortDirection
+			}
 			if (typeof settings.includeMetadata === 'boolean') {
 				includeMetadata.value = settings.includeMetadata
 			}
 			if (typeof settings.excludeItemVariants === 'boolean') {
 				excludeItemVariants.value = settings.excludeItemVariants
+			}
+			if (settings.selectedPlugin === 'cmi' || settings.selectedPlugin === 'essentialsx') {
+				selectedPlugin.value = settings.selectedPlugin
+			}
+			if (
+				settings.exportFormat === 'json' ||
+				settings.exportFormat === 'yml' ||
+				settings.exportFormat === 'worth'
+			) {
+				selectedExportFormat.value = settings.exportFormat
 			}
 		}
 	} catch (e) {
@@ -184,8 +208,12 @@ function saveExportSettings() {
 			priceFields: selectedPriceFields.value,
 			sortField: sortField.value,
 			sortDirection: sortDirection.value,
+			worthSortField: worthSortField.value,
+			worthSortDirection: worthSortDirection.value,
 			includeMetadata: includeMetadata.value,
-			excludeItemVariants: excludeItemVariants.value
+			excludeItemVariants: excludeItemVariants.value,
+			exportFormat: selectedExportFormat.value,
+			selectedPlugin: selectedPlugin.value
 		}
 		localStorage.setItem(EXPORT_SETTINGS_KEY, JSON.stringify(settings))
 	} catch (e) {
@@ -268,6 +296,39 @@ const isDiamondCurrency = computed(
 	() => currencyType.value === 'diamond' && diamondItem.value !== null
 )
 
+const effectiveExportFormat = computed(() => {
+	if (isDiamondCurrency.value && selectedExportFormat.value === 'worth') return 'json'
+	return selectedExportFormat.value
+})
+
+const isWorthExport = computed(() => effectiveExportFormat.value === 'worth')
+
+const currentExportFormat = computed(() => {
+	if (isWorthExport.value) return selectedPlugin.value
+	return effectiveExportFormat.value === 'yml' ? 'yml' : 'json'
+})
+
+const activeSortField = computed(() =>
+	isWorthExport.value ? worthSortField.value : sortField.value
+)
+const activeSortDirection = computed(() =>
+	isWorthExport.value ? worthSortDirection.value : sortDirection.value
+)
+
+const exportButtonLabel = computed(() => {
+	if (currentExportFormat.value === 'cmi') return 'Export Worth.yml'
+	if (currentExportFormat.value === 'essentialsx') return 'Export worth.yml'
+	if (currentExportFormat.value === 'yml') return 'Export YAML'
+	return 'Export JSON'
+})
+
+const exportButtonShortLabel = computed(() => {
+	if (currentExportFormat.value === 'cmi') return 'Worth.yml'
+	if (currentExportFormat.value === 'essentialsx') return 'worth.yml'
+	if (currentExportFormat.value === 'yml') return 'YAML'
+	return 'JSON'
+})
+
 // Available price fields - labels change based on currency type
 const priceFields = computed(() => {
 	if (isDiamondCurrency.value) {
@@ -311,60 +372,49 @@ const exportableItems = computed(() => {
 	})
 })
 
-// Filter items based on selected categories and variant exclusion
-const filteredItems = computed(() => {
+const categoryFilteredItems = computed(() => {
 	let filtered = exportableItems.value
 
 	if (selectedCategories.value.length > 0) {
 		filtered = filtered.filter((item) => selectedCategories.value.includes(item.category))
 	}
 
-	if (excludeItemVariants.value) {
-		filtered = filtered.filter((item) => !isItemVariant(item))
-	}
-
 	return filtered
 })
 
-// Sorted items - default preserves curated order, others override
+// Filter items based on selected categories and variant exclusion
+const filteredItems = computed(() => {
+	if (excludeItemVariants.value) {
+		return categoryFilteredItems.value.filter((item) => !isItemVariant(item))
+	}
+
+	return categoryFilteredItems.value
+})
+
+const activeExportItems = computed(() => {
+	if (isWorthExport.value) {
+		return excludePluginExportVariants(categoryFilteredItems.value)
+	}
+	return filteredItems.value
+})
+
 function getSortedFilteredItems() {
-	// Default sort preserves curated order (category, subcategory, name from Firestore)
-	if (sortField.value === 'default') {
-		return filteredItems.value
-	}
-
-	const items = [...filteredItems.value]
-
-	if (sortField.value === 'name') {
-		return items.sort((a, b) => {
-			const comparison = (a.name?.toLowerCase() || '').localeCompare(
-				b.name?.toLowerCase() || ''
-			)
-			return sortDirection.value === 'asc' ? comparison : -comparison
-		})
-	}
-
-	if (sortField.value === 'buy') {
-		const versionKey = versionToKey(selectedVersion.value)
-		const costConfig = getProcessingCostConfig(props.economyConfig)
-		const catalog = toItemsByMaterialId(props.items)
-		const memo = new Map()
-		const prices = new Map()
-
-		for (const item of items) {
-			prices.set(
-				item.material_id,
-				getShopBuyPrice(item, versionKey, priceMultiplier.value, costConfig, catalog, memo)
-			)
-		}
-
-		return items.sort((a, b) => {
-			const comparison = prices.get(a.material_id) - prices.get(b.material_id)
-			return sortDirection.value === 'asc' ? comparison : -comparison
-		})
-	}
-
-	return items
+	return sortExportItems(
+		activeExportItems.value,
+		{
+			version: selectedVersion.value,
+			sortField: activeSortField.value,
+			sortDirection: activeSortDirection.value,
+			priceMultiplier: priceMultiplier.value,
+			sellMargin: sellMargin.value,
+			roundToWhole: roundToWhole.value,
+			craftingCostEnabled: props.economyConfig.craftingCostEnabled === true,
+			smeltingCostEnabled: props.economyConfig.smeltingCostEnabled === true,
+			craftingCost: props.economyConfig.craftingCost ?? 2,
+			smeltingCost: props.economyConfig.smeltingCost ?? 3
+		},
+		props.items
+	)
 }
 
 function getExportConfig() {
@@ -372,15 +422,15 @@ function getExportConfig() {
 		version: selectedVersion.value,
 		priceFields: selectedPriceFields.value,
 		roundToWhole: roundToWhole.value,
-		includeMetadata: includeMetadata.value,
-		excludeItemVariants: excludeItemVariants.value,
+		includeMetadata: isWorthExport.value ? false : includeMetadata.value,
+		excludeItemVariants: isWorthExport.value ? true : excludeItemVariants.value,
 		priceMultiplier: priceMultiplier.value,
 		sellMargin: sellMargin.value,
-		currencyType: currencyType.value,
-		diamondItem: diamondItem.value,
+		currencyType: isWorthExport.value ? 'money' : currencyType.value,
+		diamondItem: isWorthExport.value ? null : diamondItem.value,
 		diamondRoundingDirection: diamondRoundingDirection.value,
-		sortField: sortField.value,
-		sortDirection: sortDirection.value,
+		sortField: activeSortField.value,
+		sortDirection: activeSortDirection.value,
 		isDonation: false,
 		pricingItems: props.items,
 		craftingCostEnabled: props.economyConfig.craftingCostEnabled === true,
@@ -420,9 +470,20 @@ async function refreshPreview() {
 	}
 
 	try {
-		const { _export_metadata, ...items } = buildPreviewExportData()
-		previewTotal.value = filteredItems.value.length
-		previewEntries.value = Object.entries(items)
+		previewTotal.value = activeExportItems.value.length
+		if (isWorthExport.value) {
+			const entries = generatePluginWorthEntries(
+				getSortedFilteredItems().slice(0, 3),
+				getExportConfig()
+			)
+			previewContent.value = serializePluginWorth(entries, currentExportFormat.value)
+		} else if (currentExportFormat.value === 'yml') {
+			const { _export_metadata, ...items } = buildPreviewExportData()
+			previewContent.value = serializeYAML(items)
+		} else {
+			const { _export_metadata, ...items } = buildPreviewExportData()
+			previewContent.value = JSON.stringify(items, null, 2)
+		}
 	} finally {
 		if (requestId === previewRequestId) {
 			isPreparingPreview.value = false
@@ -446,18 +507,18 @@ function buildExportConfig(format) {
 		format,
 		version: selectedVersion.value,
 		categories: selectedCategories.value.length > 0 ? selectedCategories.value : null,
-		priceFields: selectedPriceFields.value,
-		sortField: sortField.value,
-		sortDirection: sortDirection.value,
+		priceFields: isWorthExport.value ? ['unit_sell'] : selectedPriceFields.value,
+		sortField: activeSortField.value,
+		sortDirection: activeSortDirection.value,
 		roundToWhole: roundToWhole.value,
-		includeMetadata: includeMetadata.value,
-		excludeItemVariants: excludeItemVariants.value,
-		itemCount: filteredItems.value.length,
+		includeMetadata: isWorthExport.value ? false : includeMetadata.value,
+		excludeItemVariants: isWorthExport.value ? true : excludeItemVariants.value,
+		itemCount: activeExportItems.value.length,
 		// Economy settings for parity with direct export
 		priceMultiplier: priceMultiplier.value,
 		sellMargin: sellMargin.value,
-		currencyType: currencyType.value,
-		diamondItemId: diamondItem.value?.material_id || null,
+		currencyType: isWorthExport.value ? 'money' : currencyType.value,
+		diamondItemId: isWorthExport.value ? null : diamondItem.value?.material_id || null,
 		diamondRoundingDirection: diamondRoundingDirection.value,
 		craftingCostEnabled: props.economyConfig.craftingCostEnabled === true,
 		smeltingCostEnabled: props.economyConfig.smeltingCostEnabled === true,
@@ -467,13 +528,18 @@ function buildExportConfig(format) {
 }
 
 // Handle export with optional donation
-async function handleExport(format) {
+async function handleExport() {
+	const format = currentExportFormat.value
+	if (isPluginExportFormat(format) && isDiamondCurrency.value) return
+
 	if (donationAmount.value > 0) {
 		await initiateCheckout(format)
 	} else if (format === 'json') {
 		await exportJSON()
-	} else {
+	} else if (format === 'yml') {
 		await exportYAML()
+	} else {
+		await exportPluginWorth(format)
 	}
 }
 
@@ -494,7 +560,7 @@ async function initiateCheckout(format) {
 			getModalAnalyticsContext({
 				export_format: format,
 				donation_amount: donationAmount.value,
-				export_item_count: filteredItems.value.length
+				export_item_count: activeExportItems.value.length
 			})
 		)
 
@@ -523,7 +589,7 @@ async function exportJSON() {
 		'export_click',
 		getModalAnalyticsContext({
 			export_format: 'json',
-			export_item_count: filteredItems.value.length,
+			export_item_count: activeExportItems.value.length,
 			donation_amount: donationAmount.value
 		})
 	)
@@ -548,7 +614,7 @@ async function exportYAML() {
 		'export_click',
 		getModalAnalyticsContext({
 			export_format: 'yml',
-			export_item_count: filteredItems.value.length,
+			export_item_count: activeExportItems.value.length,
 			donation_amount: donationAmount.value
 		})
 	)
@@ -565,11 +631,43 @@ async function exportYAML() {
 	}
 }
 
+async function exportPluginWorth(format) {
+	if (isExportBusy.value) return
+
+	trackModalInteraction(
+		'export',
+		'export_click',
+		getModalAnalyticsContext({
+			export_format: format,
+			export_item_count: activeExportItems.value.length,
+			donation_amount: donationAmount.value
+		})
+	)
+
+	isExporting.value = true
+	await nextTick()
+	await waitForPaint()
+
+	try {
+		const pluginFile = buildPluginExportFile(
+			getSortedFilteredItems(),
+			getExportConfig(),
+			format
+		)
+		downloadNamedFile(pluginFile.content, pluginFile.filename, pluginFile.mimeType)
+	} finally {
+		isExporting.value = false
+	}
+}
+
 function downloadFile(content, extension, mimeType) {
 	const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
 	const versionKey = versionToKey(selectedVersion.value)
 	const filename = `prices_${versionKey}_${timestamp}.${extension}`
+	downloadNamedFile(content, filename, mimeType)
+}
 
+function downloadNamedFile(content, filename, mimeType) {
 	const blob = new Blob([content], { type: mimeType })
 	const url = URL.createObjectURL(blob)
 
@@ -681,6 +779,25 @@ function resetCategories() {
 	)
 }
 
+function handleExportFormatChange(format) {
+	if (format === 'worth' && isDiamondCurrency.value) return
+	selectedExportFormat.value = format
+	trackExportChange('exportFormat', currentExportFormat.value)
+}
+
+function handlePluginChange(plugin) {
+	selectedPlugin.value = plugin
+	trackExportChange('exportFormat', plugin)
+}
+
+function handleSortFieldChange() {
+	trackExportChange('sortField', activeSortField.value)
+}
+
+function handleSortDirectionChange() {
+	trackExportChange('sortDirection', activeSortDirection.value)
+}
+
 watch(
 	() => props.isOpen,
 	(isOpen) => {
@@ -707,8 +824,12 @@ watch(
 		selectedPriceFields,
 		sortField,
 		sortDirection,
+		worthSortField,
+		worthSortDirection,
 		includeMetadata,
-		excludeItemVariants
+		excludeItemVariants,
+		selectedExportFormat,
+		selectedPlugin
 	],
 	() => {
 		saveExportSettings()
@@ -718,12 +839,13 @@ watch(
 
 watch(
 	() => [
-		filteredItems.value,
+		activeExportItems.value,
 		selectedPriceFields.value.join(','),
-		sortField.value,
-		sortDirection.value,
+		activeSortField.value,
+		activeSortDirection.value,
 		roundToWhole.value,
 		includeMetadata.value,
+		currentExportFormat.value,
 		selectedVersion.value,
 		priceMultiplier.value,
 		sellMargin.value,
@@ -752,7 +874,7 @@ watch(
 				<p class="text-sm text-gray-900 mb-2">With an account, you can:</p>
 				<ul class="text-sm text-gray-900 space-y-1 list-disc list-inside">
 					<li>export one or multiple categories</li>
-					<li>export to JSON or YAML</li>
+					<li>export to JSON, YAML or Worth.yml</li>
 				</ul>
 			</div>
 
@@ -783,7 +905,7 @@ watch(
 				<p class="text-sm text-gray-900 mb-2">Once verified, you can:</p>
 				<ul class="text-sm text-gray-900 space-y-1 list-disc list-inside">
 					<li>export one or multiple categories</li>
-					<li>export to JSON or YAML</li>
+					<li>export to JSON, YAML or Worth.yml</li>
 				</ul>
 			</div>
 
@@ -842,22 +964,114 @@ watch(
 				</div>
 			</div>
 
+			<!-- Export Format -->
+			<div class="mb-6">
+				<label class="block text-sm font-medium text-gray-700 mb-2">Export Format</label>
+				<div class="flex flex-wrap gap-3">
+					<label class="flex items-center space-x-2 text-sm">
+						<input
+							type="radio"
+							name="exportFormat"
+							value="json"
+							:checked="effectiveExportFormat === 'json'"
+							@click="handleExportFormatChange('json')"
+							class="checkbox-input" />
+						<span>JSON</span>
+					</label>
+					<label class="flex items-center space-x-2 text-sm">
+						<input
+							type="radio"
+							name="exportFormat"
+							value="yml"
+							:checked="effectiveExportFormat === 'yml'"
+							@click="handleExportFormatChange('yml')"
+							class="checkbox-input" />
+						<span>YAML</span>
+					</label>
+					<label
+						class="flex items-center space-x-2 text-sm"
+						:class="isDiamondCurrency ? 'text-gray-400' : ''">
+						<input
+							type="radio"
+							name="exportFormat"
+							value="worth"
+							:checked="effectiveExportFormat === 'worth'"
+							:disabled="isDiamondCurrency"
+							@click="handleExportFormatChange('worth')"
+							class="checkbox-input" />
+						<span>Worth.yml</span>
+					</label>
+				</div>
+				<p v-if="isDiamondCurrency" class="mt-2 text-sm text-gray-500">
+					Worth.yml export is unavailable when using diamond currency.
+				</p>
+
+				<!-- Plugin Selection -->
+				<div
+					v-if="isWorthExport"
+					class="mt-3 ml-[7px] border-l-2 border-gray-400 pl-4">
+					<p class="text-sm mb-1">Plugin</p>
+					<div class="flex flex-wrap gap-3">
+						<label class="flex items-center space-x-2 text-sm">
+							<input
+								type="radio"
+								name="exportPlugin"
+								value="cmi"
+								:checked="selectedPlugin === 'cmi'"
+								@click="handlePluginChange('cmi')"
+								class="checkbox-input" />
+							<span>CMI</span>
+						</label>
+						<label class="flex items-center space-x-2 text-sm">
+							<input
+								type="radio"
+								name="exportPlugin"
+								value="essentialsx"
+								:checked="selectedPlugin === 'essentialsx'"
+								@click="handlePluginChange('essentialsx')"
+								class="checkbox-input" />
+							<span>EssentialsX</span>
+						</label>
+					</div>
+					<p class="mt-2 text-sm text-gray-500">
+						Exports unit sell prices and automatically excludes item variants.
+					</p>
+				</div>
+			</div>
+
 			<!-- Sort Order -->
 			<div class="mb-3">
 				<BaseDetails summary="Sort Order">
 					<div class="flex items-center space-x-4">
 						<select
+							v-if="isWorthExport"
+							v-model="worthSortField"
+							@change="handleSortFieldChange"
+							class="border-2 border-gray-asparagus rounded px-2 py-1 text-sm">
+							<option value="name">Name</option>
+							<option value="sell">Sell Price</option>
+						</select>
+						<select
+							v-else
 							v-model="sortField"
-							@change="trackExportChange('sortField', sortField)"
+							@change="handleSortFieldChange"
 							class="border-2 border-gray-asparagus rounded px-2 py-1 text-sm">
 							<option value="default">Default Order</option>
 							<option value="name">Name</option>
 							<option value="buy">Buy Price</option>
 						</select>
 						<select
+							v-if="isWorthExport"
+							v-model="worthSortDirection"
+							@change="handleSortDirectionChange"
+							class="border-2 border-gray-asparagus rounded px-2 py-1 text-sm">
+							<option value="asc">Ascending</option>
+							<option value="desc">Descending</option>
+						</select>
+						<select
+							v-else-if="sortField !== 'default'"
 							v-model="sortDirection"
-							v-if="sortField !== 'default'"
-							@change="trackExportChange('sortDirection', sortDirection)"
+							@change="handleSortDirectionChange"
 							class="border-2 border-gray-asparagus rounded px-2 py-1 text-sm">
 							<option value="asc">Ascending</option>
 							<option value="desc">Descending</option>
@@ -870,17 +1084,19 @@ watch(
 			<div class="mb-3">
 				<BaseDetails summary="Price Fields">
 					<div class="space-y-2">
-						<label
-							v-for="field in priceFields"
-							:key="field.key"
-							class="flex items-center space-x-2">
-							<input
-								type="checkbox"
-								:checked="selectedPriceFields.includes(field.key)"
-								@change="togglePriceField(field.key)"
-								class="checkbox-input" />
-							<span class="text-sm">{{ field.label }}</span>
-						</label>
+						<template v-if="!isWorthExport">
+							<label
+								v-for="field in priceFields"
+								:key="field.key"
+								class="flex items-center space-x-2">
+								<input
+									type="checkbox"
+									:checked="selectedPriceFields.includes(field.key)"
+									@change="togglePriceField(field.key)"
+									class="checkbox-input" />
+								<span class="text-sm">{{ field.label }}</span>
+							</label>
+						</template>
 
 						<!-- Round to Whole Numbers -->
 						<label class="flex items-center space-x-2">
@@ -896,7 +1112,7 @@ watch(
 			</div>
 
 			<!-- Advanced Options -->
-			<div class="mb-3">
+			<div v-if="!isWorthExport" class="mb-3">
 				<BaseDetails summary="Advanced Options">
 					<div class="space-y-2">
 						<label class="flex items-center space-x-2">
@@ -930,7 +1146,7 @@ watch(
 			</div>
 
 			<!-- Preview -->
-			<div v-if="filteredItems.length > 0">
+			<div v-if="activeExportItems.length > 0">
 				<BaseDetails summary="Preview" :open="previewOpen" @toggle="handlePreviewToggle">
 					<div
 						v-if="previewOpen"
@@ -941,7 +1157,7 @@ watch(
 							<ArrowPathIcon class="w-4 h-4 animate-spin" />
 							<span>Preparing preview...</span>
 						</div>
-						<pre>{{ JSON.stringify(Object.fromEntries(previewEntries), null, 2) }}</pre>
+						<pre>{{ previewContent }}</pre>
 						<span v-if="previewTotal > 3" class="text-gray-500">
 							... and {{ previewTotal - 3 }} more items
 						</span>
@@ -980,7 +1196,7 @@ watch(
 				<!-- Item count and buttons -->
 				<div class="flex items-center justify-between gap-3">
 					<div class="text-sm text-gray-600">
-						{{ filteredItems.length }} items
+						{{ activeExportItems.length }} items
 						<span class="hidden-xs">will be exported</span>
 					</div>
 					<div class="flex gap-2 sm:gap-3">
@@ -992,26 +1208,15 @@ watch(
 							Cancel
 						</BaseButton>
 						<BaseButton
-							@click="handleExport('json')"
-							:disabled="filteredItems.length === 0 || isExportBusy"
+							@click="handleExport"
+							:disabled="activeExportItems.length === 0 || isExportBusy"
 							:loading="isProcessingPayment || isExporting"
 							variant="primary">
 							<template #left-icon>
 								<ArrowDownTrayIcon />
 							</template>
-							<span class="sm:hidden">JSON</span>
-							<span class="hidden sm:inline">Export JSON</span>
-						</BaseButton>
-						<BaseButton
-							@click="handleExport('yml')"
-							:disabled="filteredItems.length === 0 || isExportBusy"
-							:loading="isProcessingPayment || isExporting"
-							variant="primary">
-							<template #left-icon>
-								<ArrowDownTrayIcon />
-							</template>
-							<span class="sm:hidden">YAML</span>
-							<span class="hidden sm:inline">Export YAML</span>
+							<span class="sm:hidden">{{ exportButtonShortLabel }}</span>
+							<span class="hidden sm:inline">{{ exportButtonLabel }}</span>
 						</BaseButton>
 					</div>
 				</div>

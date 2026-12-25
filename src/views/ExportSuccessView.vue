@@ -15,8 +15,16 @@ import {
 	hasSessionBeenDownloaded,
 	markSessionAsDownloaded
 } from '@/utils/donations.js'
-import { getEffectivePrice, getShopBuyPrice, getProcessingCostConfig } from '@/utils/pricing.js'
-import { generateExportData, serializeYAML, findDiamondItem } from '@/utils/exportData.js'
+import { getEffectivePrice } from '@/utils/pricing.js'
+import {
+	generateExportData,
+	serializeYAML,
+	findDiamondItem,
+	isPluginExportFormat,
+	excludePluginExportVariants,
+	sortExportItems,
+	buildPluginExportFile
+} from '@/utils/exportData.js'
 import { isItemVariant } from '@/utils/itemVariants.js'
 import { trackModalInteraction } from '@/utils/analytics.js'
 
@@ -33,6 +41,7 @@ const errorMessage = ref('')
 const donationAmount = ref(0)
 const donationCurrency = ref('usd')
 const exportConfig = ref(null)
+let downloadStarted = false
 
 // Currency symbol helper
 function getCurrencySymbol(currency) {
@@ -79,63 +88,17 @@ function filterItems(items, config) {
 		return basePrice > 0
 	})
 
-	if (config.excludeItemVariants) {
+	if (isPluginExportFormat(config.format)) {
+		filtered = excludePluginExportVariants(filtered)
+	} else if (config.excludeItemVariants) {
 		filtered = filtered.filter((item) => !isItemVariant(item))
 	}
 
 	return filtered
 }
 
-// Sort items based on config
-function sortItems(items, config, pricingCatalog = items) {
-	if (config.sortField === 'default') {
-		return items // Keep original order
-	}
-
-	return [...items].sort((a, b) => {
-		let valueA, valueB
-
-		if (config.sortField === 'name') {
-			valueA = a.name?.toLowerCase() || ''
-			valueB = b.name?.toLowerCase() || ''
-			const comparison = valueA.localeCompare(valueB)
-			return config.sortDirection === 'asc' ? comparison : -comparison
-		}
-
-		if (config.sortField === 'buy') {
-			const versionKey = versionToKey(config.version)
-			const costConfig = getProcessingCostConfig(config)
-			const memo = new Map()
-			valueA = getShopBuyPrice(
-				a,
-				versionKey,
-				config.priceMultiplier ?? 1,
-				costConfig,
-				pricingCatalog,
-				memo
-			)
-			valueB = getShopBuyPrice(
-				b,
-				versionKey,
-				config.priceMultiplier ?? 1,
-				costConfig,
-				pricingCatalog,
-				memo
-			)
-			const comparison = valueA - valueB
-			return config.sortDirection === 'asc' ? comparison : -comparison
-		}
-
-		return 0
-	})
-}
-
 // Download file
-function downloadFile(content, extension, mimeType, config) {
-	const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-	const versionKey = versionToKey(config.version)
-	const filename = `prices_${versionKey}_${timestamp}.${extension}`
-
+function downloadNamedFile(content, filename, mimeType) {
 	const blob = new Blob([content], { type: mimeType })
 	const url = URL.createObjectURL(blob)
 
@@ -148,34 +111,65 @@ function downloadFile(content, extension, mimeType, config) {
 	URL.revokeObjectURL(url)
 }
 
+function downloadFile(content, extension, mimeType, config) {
+	const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+	const versionKey = versionToKey(config.version)
+	const filename = `prices_${versionKey}_${timestamp}.${extension}`
+	downloadNamedFile(content, filename, mimeType)
+}
+
 // Trigger export download
 async function triggerDownload() {
-	if (!exportConfig.value || !allItems.value) return
+	if (!exportConfig.value || !allItems.value || downloadStarted || hasDownloaded.value) return
 
+	downloadStarted = true
 	isDownloading.value = true
 
 	try {
-		// Filter and sort items
-		const filtered = filterItems(allItems.value, exportConfig.value)
-		const sorted = sortItems(filtered, exportConfig.value, allItems.value)
-
-		// Find diamond item if needed for diamond currency mode
 		const diamondItem =
 			exportConfig.value.currencyType === 'diamond'
 				? findDiamondItem(allItems.value, exportConfig.value.diamondItemId)
 				: null
+		const pluginFormatRequested = isPluginExportFormat(exportConfig.value.format)
+		const diamondMode = exportConfig.value.currencyType === 'diamond' && diamondItem !== null
+		const format =
+			pluginFormatRequested && diamondMode ? 'json' : exportConfig.value.format || 'json'
 
-		// Generate export data using shared utility with full config
-		const data = generateExportData(sorted, {
+		// Filter and sort items
+		const filtered = filterItems(allItems.value, { ...exportConfig.value, format })
+		const sorted = sortExportItems(
+			filtered,
+			{
+				...exportConfig.value,
+				sortField:
+					isPluginExportFormat(format) &&
+					exportConfig.value.sortField !== 'name' &&
+					exportConfig.value.sortField !== 'sell'
+						? 'name'
+						: exportConfig.value.sortField,
+				sortDirection: exportConfig.value.sortDirection || 'asc'
+			},
+			allItems.value
+		)
+
+		const exportDataConfig = {
 			version: exportConfig.value.version,
-			priceFields: exportConfig.value.priceFields,
+			priceFields: isPluginExportFormat(format)
+				? ['unit_sell']
+				: exportConfig.value.priceFields,
 			roundToWhole: exportConfig.value.roundToWhole,
-			includeMetadata: exportConfig.value.includeMetadata,
-			excludeItemVariants: exportConfig.value.excludeItemVariants === true,
+			includeMetadata: isPluginExportFormat(format)
+				? false
+				: exportConfig.value.includeMetadata,
+			excludeItemVariants: isPluginExportFormat(format)
+				? true
+				: exportConfig.value.excludeItemVariants === true,
 			priceMultiplier: exportConfig.value.priceMultiplier ?? 1,
 			sellMargin: exportConfig.value.sellMargin ?? 0.3,
-			currencyType: exportConfig.value.currencyType ?? 'money',
-			diamondItem,
+			currencyType: isPluginExportFormat(format)
+				? 'money'
+				: (exportConfig.value.currencyType ?? 'money'),
+			diamondItem: isPluginExportFormat(format) ? null : diamondItem,
 			diamondRoundingDirection: exportConfig.value.diamondRoundingDirection ?? 'nearest',
 			sortField: exportConfig.value.sortField,
 			sortDirection: exportConfig.value.sortDirection,
@@ -186,13 +180,17 @@ async function triggerDownload() {
 			processingCostEnabled: exportConfig.value.processingCostEnabled,
 			craftingCost: exportConfig.value.craftingCost ?? 2,
 			smeltingCost: exportConfig.value.smeltingCost ?? 3
-		})
+		}
 
-		// Download based on format
-		if (exportConfig.value.format === 'json') {
+		if (isPluginExportFormat(format)) {
+			const pluginFile = buildPluginExportFile(sorted, exportDataConfig, format)
+			downloadNamedFile(pluginFile.content, pluginFile.filename, pluginFile.mimeType)
+		} else if (format === 'json') {
+			const data = generateExportData(sorted, exportDataConfig)
 			const dataStr = JSON.stringify(data, null, 2)
 			downloadFile(dataStr, 'json', 'application/json', exportConfig.value)
 		} else {
+			const data = generateExportData(sorted, exportDataConfig)
 			const yamlStr = serializeYAML(data)
 			downloadFile(yamlStr, 'yml', 'text/yaml', exportConfig.value)
 		}
@@ -207,11 +205,12 @@ async function triggerDownload() {
 
 		trackModalInteraction('export', 'donation_export_completed', {
 			donation_amount: donationAmount.value,
-			export_format: exportConfig.value.format,
+			export_format: format,
 			export_item_count: sorted.length
 		})
 	} catch (error) {
 		console.error('Download error:', error)
+		downloadStarted = false
 		errorMessage.value = 'Failed to generate export file. Please try again.'
 	} finally {
 		isDownloading.value = false
@@ -268,7 +267,11 @@ async function verifyAndDownload() {
 				format: result.metadata.exportFormat || 'json',
 				version: result.metadata.exportVersion || getDefaultVersion(),
 				priceFields: ['unit_buy', 'unit_sell', 'stack_buy', 'stack_sell'],
-				sortField: 'default',
+				sortField:
+					result.metadata.exportFormat === 'cmi' ||
+					result.metadata.exportFormat === 'essentialsx'
+						? 'name'
+						: 'default',
 				sortDirection: 'asc',
 				roundToWhole: false,
 				includeMetadata: false,

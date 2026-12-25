@@ -19,6 +19,7 @@ import {
 	toItemsByMaterialId
 } from './pricing.js'
 import { versionToKey } from '../constants/minecraftVersions.js'
+import { isItemVariant } from './itemVariants.js'
 
 /**
  * Name, category, and stack for standard (money) price guide exports — same fields as
@@ -308,4 +309,187 @@ export function findDiamondItem(items, diamondItemId = null) {
 
 	// Fallback: find by material_id 'diamond'
 	return items.find((item) => item.material_id === 'diamond') || null
+}
+
+export const PLUGIN_EXPORT_FORMATS = ['cmi', 'essentialsx']
+
+/**
+ * @param {string} format
+ * @returns {boolean}
+ */
+export function isPluginExportFormat(format) {
+	return PLUGIN_EXPORT_FORMATS.includes(format)
+}
+
+/**
+ * Plugin worth files only support standard materials.
+ *
+ * @param {Array} items
+ * @returns {Array}
+ */
+export function excludePluginExportVariants(items) {
+	return (items || []).filter((item) => !isItemVariant(item))
+}
+
+/**
+ * @param {string} format
+ * @returns {string}
+ */
+export function getPluginExportFilename(format) {
+	return format === 'cmi' ? 'Worth.yml' : 'worth.yml'
+}
+
+/**
+ * Unit Sell used by plugin worth exports and Worth.yml sell-price sorting.
+ *
+ * @param {Object} item
+ * @param {Object} config
+ * @param {Array|Map} [pricingCatalog]
+ * @param {Map} [memo]
+ * @returns {number}
+ */
+export function getExportUnitSellPrice(item, config, pricingCatalog = null, memo = null) {
+	const versionKey = versionToKey(config.version)
+	const costConfig = getProcessingCostConfig(config)
+	const catalog = toItemsByMaterialId(pricingCatalog || config.pricingItems || [item])
+	const materialUnit = getShopMaterialUnitPrice(
+		item,
+		versionKey,
+		config.priceMultiplier ?? 1,
+		costConfig,
+		catalog,
+		memo
+	)
+	const unitProcessingCost = getUnitProcessingCost(item, versionKey, costConfig)
+	return sellUnitPriceRaw(
+		materialUnit,
+		1,
+		config.sellMargin ?? 0.3,
+		config.roundToWhole === true,
+		unitProcessingCost
+	)
+}
+
+/**
+ * Sort export items using the same buy/sell calculations as the price guide export.
+ *
+ * @param {Array} items
+ * @param {Object} config
+ * @param {Array} [pricingCatalog]
+ * @returns {Array}
+ */
+export function sortExportItems(items, config, pricingCatalog = items) {
+	if (!config?.sortField || config.sortField === 'default') {
+		return items
+	}
+
+	const sorted = [...items]
+
+	if (config.sortField === 'name') {
+		return sorted.sort((a, b) => {
+			const comparison = (a.name?.toLowerCase() || '').localeCompare(b.name?.toLowerCase() || '')
+			return config.sortDirection === 'desc' ? -comparison : comparison
+		})
+	}
+
+	if (config.sortField === 'buy' || config.sortField === 'sell') {
+		const versionKey = versionToKey(config.version)
+		const costConfig = getProcessingCostConfig(config)
+		const catalog = toItemsByMaterialId(pricingCatalog)
+		const memo = new Map()
+		const prices = new Map()
+
+		for (const item of sorted) {
+			const price =
+				config.sortField === 'sell'
+					? getExportUnitSellPrice(item, config, catalog, memo)
+					: getShopBuyPrice(
+							item,
+							versionKey,
+							config.priceMultiplier ?? 1,
+							costConfig,
+							catalog,
+							memo
+						)
+			prices.set(item.material_id, price)
+		}
+
+		return sorted.sort((a, b) => {
+			const comparison = prices.get(a.material_id) - prices.get(b.material_id)
+			return config.sortDirection === 'desc' ? -comparison : comparison
+		})
+	}
+
+	return sorted
+}
+
+/**
+ * Build Unit Sell worth entries through the shared export generator.
+ *
+ * @param {Array} items
+ * @param {Object} config
+ * @returns {Record<string, { unit_sell: number }>}
+ */
+export function generatePluginWorthEntries(items, config) {
+	const data = generateExportData(items, {
+		...config,
+		priceFields: ['unit_sell'],
+		includeMetadata: false,
+		excludeItemVariants: true,
+		currencyType: 'money',
+		diamondItem: null
+	})
+	const { _export_metadata, ...entries } = data
+	return entries
+}
+
+/**
+ * @param {Record<string, { unit_sell: number }>} entries
+ * @returns {string}
+ */
+export function serializeCmiWorth(entries) {
+	let yaml = '# Use ingame editor /cmi setworth to change prices\nworth:\n'
+	for (const [materialId, itemData] of Object.entries(entries)) {
+		yaml += `  ${String(materialId).toUpperCase()}: '${itemData.unit_sell}'\n`
+	}
+	return yaml
+}
+
+/**
+ * @param {Record<string, { unit_sell: number }>} entries
+ * @returns {string}
+ */
+export function serializeEssentialsWorth(entries) {
+	let yaml = 'worth:\n'
+	for (const [materialId, itemData] of Object.entries(entries)) {
+		const key = String(materialId).toLowerCase().replace(/_/g, '')
+		yaml += `  ${key}: ${itemData.unit_sell}\n`
+	}
+	return yaml
+}
+
+/**
+ * @param {Record<string, { unit_sell: number }>} entries
+ * @param {string} format
+ * @returns {string}
+ */
+export function serializePluginWorth(entries, format) {
+	return format === 'cmi' ? serializeCmiWorth(entries) : serializeEssentialsWorth(entries)
+}
+
+/**
+ * @param {Array} items
+ * @param {Object} config
+ * @param {string} format
+ * @returns {{ content: string, filename: string, mimeType: string, itemCount: number }}
+ */
+export function buildPluginExportFile(items, config, format) {
+	const pluginItems = excludePluginExportVariants(items)
+	const entries = generatePluginWorthEntries(pluginItems, config)
+	return {
+		content: serializePluginWorth(entries, format),
+		filename: getPluginExportFilename(format),
+		mimeType: 'text/yaml',
+		itemCount: pluginItems.length
+	}
 }
