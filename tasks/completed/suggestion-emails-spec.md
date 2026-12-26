@@ -32,6 +32,7 @@ There is no Account toggle. Authors always get reply mail.
 - Triggers: [`functions/suggestionEmails.js`](../../functions/suggestionEmails.js) (`sendSuggestionMessageEmail`, `sendNewSuggestionEmail`), exported from [`functions/index.js`](../../functions/index.js).
 - Admin check uses Auth custom claim `admin === true`, not `authorRole`.
 - Idempotency: `email_logs/{eventKey}` created before send (`admin_message:{suggestionId}:{messageId}`, `user_message:{suggestionId}:{messageId}`, `new_suggestion:{suggestionId}`). Client access denied in [`firestore.rules`](../../firestore.rules).
+- Emulator: `claimAndSend` skips Resend while `FUNCTIONS_EMULATOR` is set, unless `ALLOW_EMULATOR_EMAIL=1`.
 - Deep links: `/suggestions?id=` (author) and `/admin/suggestions?id=` (admin). Cards scroll and briefly highlight.
 
 ## Setup (done 10 Sep 2026)

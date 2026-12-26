@@ -100,7 +100,7 @@ Use the signing secret from the Resend webhook dashboard for `RESEND_WEBHOOK_SEC
 
 Confirm `updates@minecraft-economy-price-guide.net` is allowed on the Resend domain.
 
-Emulator: put `NEWSLETTER_UNSUBSCRIBE_SECRET` (and `RESEND_API_KEY`) in `functions/.secret.local`. If the unsubscribe secret is missing locally, signing falls back to `emulator-unsubscribe-secret`.
+Emulator: put `NEWSLETTER_UNSUBSCRIBE_SECRET` (and `RESEND_API_KEY`) in `functions/.secret.local`. If the unsubscribe secret is missing locally, signing falls back to `emulator-unsubscribe-secret`. Real newsletter sends stay off unless `ALLOW_EMULATOR_EMAIL=1` is set before starting the functions emulator.
 
 ## Test attributes
 

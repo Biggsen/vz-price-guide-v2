@@ -74,6 +74,12 @@ The following project IDs are considered production and will trigger safety warn
 -   `vz-price-guide`
 -   `vz-price-guide-prod`
 
+### 5. Emulator Email Sends
+
+Local Cloud Functions skip Resend by default. Seeding suggestions, posting replies, and newsletter sends stay in the emulator logs unless you opt in.
+
+To send real mail from the functions emulator, set `ALLOW_EMULATOR_EMAIL=1` before starting `npm run emulators`. Production functions ignore this flag and keep sending as usual.
+
 ## Safety Features
 
 ### Automatic Safety Checks
@@ -187,6 +193,7 @@ This means you (correctly) cancelled a production operation. To continue with em
 | `DRY_RUN`                     | Test mode without changes    | `true` or `1`                         |
 | `ALLOW_PROD_WRITE`            | Permit confirmed prod writes | unset unless running prod backfill    |
 | `CONFIRM_PROD_WRITE`          | Prod write confirmation      | `YES` (with `ALLOW_PROD_WRITE=true`)  |
+| `ALLOW_EMULATOR_EMAIL`        | Permit real Resend sends from the functions emulator | unset, or `1`/`true` to opt in |
 
 ## Contact
 

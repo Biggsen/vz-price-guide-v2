@@ -10,7 +10,8 @@ const {
 	isAlreadyExists,
 	hasAdminClaim,
 	createResend,
-	claimAndSend
+	claimAndSend,
+	shouldSkipEmulatorEmail
 } = require('./emailShared')
 const {
 	markdownToHtml,
@@ -87,6 +88,15 @@ function rethrowSendError(error) {
 	if (error instanceof HttpsError) throw error
 	const message = error?.message || 'Email send failed'
 	throw new HttpsError('failed-precondition', message)
+}
+
+function assertEmulatorEmailAllowed() {
+	if (shouldSkipEmulatorEmail()) {
+		throw new HttpsError(
+			'failed-precondition',
+			'Email sending is disabled in the emulator. Set ALLOW_EMULATOR_EMAIL=1 to send.'
+		)
+	}
 }
 
 function timingSafeEqualStr(a, b) {
@@ -259,6 +269,7 @@ exports.sendNewsletterTest = onCall(
 	async (request) => {
 		try {
 			const adminUser = await requireAdmin(request)
+			assertEmulatorEmailAllowed()
 			const newsletterId = request.data?.newsletterId
 			if (!newsletterId || typeof newsletterId !== 'string') {
 				throw new HttpsError('invalid-argument', 'newsletterId is required')
@@ -315,7 +326,8 @@ exports.sendNewsletter = onCall(
 	async (request) => {
 		try {
 			await requireAdmin(request)
-		const newsletterId = request.data?.newsletterId
+			assertEmulatorEmailAllowed()
+			const newsletterId = request.data?.newsletterId
 		if (!newsletterId || typeof newsletterId !== 'string') {
 			throw new HttpsError('invalid-argument', 'newsletterId is required')
 		}

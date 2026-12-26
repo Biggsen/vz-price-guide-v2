@@ -41,6 +41,15 @@ function suggestionLink(path, suggestionId) {
 	return `${SITE_URL}${path}?id=${encodeURIComponent(suggestionId)}`
 }
 
+function envFlagEnabled(value) {
+	const flag = (value || '').toString().toLowerCase()
+	return flag === '1' || flag === 'true'
+}
+
+function shouldSkipEmulatorEmail() {
+	return Boolean(process.env.FUNCTIONS_EMULATOR) && !envFlagEnabled(process.env.ALLOW_EMULATOR_EMAIL)
+}
+
 function createResend() {
 	const key = resendApiKey.value() || process.env.RESEND_API_KEY
 	if (!key) {
@@ -50,6 +59,11 @@ function createResend() {
 }
 
 async function claimAndSend({ eventKey, logData, to, subject, html, text, from = FROM, extraSend = {} }) {
+	if (shouldSkipEmulatorEmail()) {
+		console.log('Skipping email send in emulator', { eventKey, to, subject })
+		return { skipped: true, reason: 'emulator' }
+	}
+
 	const db = admin.firestore()
 	const logRef = db.collection('email_logs').doc(eventKey)
 
@@ -105,5 +119,6 @@ module.exports = {
 	hasAdminClaim,
 	suggestionLink,
 	createResend,
-	claimAndSend
+	claimAndSend,
+	shouldSkipEmulatorEmail
 }
